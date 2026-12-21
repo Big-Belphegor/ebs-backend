@@ -17,7 +17,20 @@ def list_quotations(project_id: int = None, customer_id: int = None, db: Session
         q = q.filter(models.Quotation.project_id == project_id)
     if customer_id:
         q = q.filter(models.Quotation.customer_id == customer_id)
-    return Resp(data=to_list(q.order_by(models.Quotation.id.desc()).all()))
+    quotations = q.order_by(models.Quotation.id.desc()).all()
+    data = to_list(quotations)
+    # 批量补齐展示用名称，避免逐条查询
+    project_ids = {x.project_id for x in quotations if x.project_id}
+    customer_ids = {x.customer_id for x in quotations if x.customer_id}
+    notice_ids = {x.notice_id for x in quotations if x.notice_id}
+    project_names = {p.id: p.name for p in db.query(models.Project).filter(models.Project.id.in_(project_ids)).all()} if project_ids else {}
+    customer_names = {c.id: c.name for c in db.query(models.Customer).filter(models.Customer.id.in_(customer_ids)).all()} if customer_ids else {}
+    notice_nos = {n.id: n.notice_no for n in db.query(models.InboundNotice).filter(models.InboundNotice.id.in_(notice_ids)).all()} if notice_ids else {}
+    for d in data:
+        d["project_name"] = project_names.get(d["project_id"])
+        d["customer_name"] = customer_names.get(d["customer_id"])
+        d["notice_no"] = notice_nos.get(d["notice_id"])
+    return Resp(data=data)
 
 
 @router.get("/{qid}", response_model=Resp)
@@ -27,6 +40,7 @@ def get_quotation(qid: int, db: Session = Depends(get_db), user=Depends(get_curr
         raise HTTPException(status_code=404, detail="报价单不存在")
     data = to_dict(q)
     data["items"] = to_list(db.query(models.QuotationItem).filter(models.QuotationItem.quotation_id == qid).all())
+    _attach_names(db, data)
     return Resp(data=data)
 
 
@@ -84,9 +98,7 @@ def from_notice(notice_id: int, db: Session = Depends(get_db), user=Depends(get_
 
 @router.post("/{qid}/items", response_model=Resp)
 def add_item(qid: int, payload: QuotationItemIn, db: Session = Depends(get_db), user=Depends(get_current_user)):
-    q = db.query(models.Quotation).filter(models.Quotation.id == qid).first()
-    if not q:
-        raise HTTPException(status_code=404, detail="报价单不存在")
+    _ensure_editable(db, qid)
     item = models.QuotationItem(
         quotation_id=qid, item_type=payload.item_type, description=payload.description,
         qty=payload.qty, unit_price=payload.unit_price,
@@ -102,6 +114,7 @@ def update_item(qid: int, iid: int, payload: QuotationItemIn, db: Session = Depe
     item = db.query(models.QuotationItem).filter(models.QuotationItem.id == iid, models.QuotationItem.quotation_id == qid).first()
     if not item:
         raise HTTPException(status_code=404, detail="报价项不存在")
+    _ensure_editable(db, qid)
     item.item_type = payload.item_type
     item.description = payload.description
     item.qty = payload.qty
@@ -117,6 +130,7 @@ def delete_item(qid: int, iid: int, db: Session = Depends(get_db), user=Depends(
     item = db.query(models.QuotationItem).filter(models.QuotationItem.id == iid, models.QuotationItem.quotation_id == qid).first()
     if not item:
         raise HTTPException(status_code=404, detail="报价项不存在")
+    _ensure_editable(db, qid)
     db.delete(item); db.commit()
     _recalc_total(db, qid)
     return Resp()
@@ -127,9 +141,45 @@ def confirm(qid: int, db: Session = Depends(get_db), user=Depends(get_current_us
     q = db.query(models.Quotation).filter(models.Quotation.id == qid).first()
     if not q:
         raise HTTPException(status_code=404, detail="报价单不存在")
+    if q.status != "draft":
+        raise HTTPException(status_code=400, detail="仅待确认的报价单可确认")
     q.status = "confirmed"
     db.commit()
     return Resp(data={"status": q.status})
+
+
+@router.post("/{qid}/withdraw", response_model=Resp)
+def withdraw(qid: int, db: Session = Depends(get_db), user=Depends(get_current_user)):
+    """撤回报价：仅 draft（待确认）状态可撤回，确认后不可撤回。"""
+    q = db.query(models.Quotation).filter(models.Quotation.id == qid).first()
+    if not q:
+        raise HTTPException(status_code=404, detail="报价单不存在")
+    if q.status != "draft":
+        raise HTTPException(status_code=400, detail="仅待确认的报价单可撤回")
+    q.status = "withdrawn"
+    db.commit()
+    return Resp(data={"status": q.status})
+
+
+def _ensure_editable(db: Session, qid: int):
+    """仅 draft（待确认）状态允许编辑明细，确认/撤回后锁定。"""
+    q = db.query(models.Quotation).filter(models.Quotation.id == qid).first()
+    if not q:
+        raise HTTPException(status_code=404, detail="报价单不存在")
+    if q.status != "draft":
+        raise HTTPException(status_code=400, detail="报价单已确认或已撤回，明细已锁定不可编辑")
+    return q
+
+
+def _attach_names(db: Session, data: dict):
+    """为单张报价单补充项目名称、甲方名称、清单号。"""
+    project = db.query(models.Project).filter(models.Project.id == data.get("project_id")).first()
+    customer = db.query(models.Customer).filter(models.Customer.id == data.get("customer_id")).first()
+    notice = db.query(models.InboundNotice).filter(models.InboundNotice.id == data.get("notice_id")).first()
+    data["project_name"] = project.name if project else None
+    data["customer_name"] = customer.name if customer else None
+    data["notice_no"] = notice.notice_no if notice else None
+    return data
 
 
 def _recalc_total(db: Session, qid: int):
