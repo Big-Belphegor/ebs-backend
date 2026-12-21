@@ -1,0 +1,27 @@
+# 环境变量（含数据库密码、JWT 密钥等敏感信息）
+.env
+.env.*
+!.env.example
+
+# Python 虚拟环境与本地依赖
+.venv/
+venv/
+env/
+*.egg-info/
+
+# Python 缓存与编译产物
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+
+# 本地数据库与运行产物
+*.db
+*.sqlite
+*.sqlite3
+data/
+*.log
+
+# 构建/分发产物
+build/
+dist/
