@@ -102,11 +102,13 @@ def import_excel(
     errors = []
     success = 0
     items = []
+    total_rows = 0
     try:
         wb = openpyxl.load_workbook(filepath, data_only=True)
         ws = wb.active
         rows = list(ws.iter_rows(min_row=2, values_only=True))  # 跳过表头
-        record.total_rows = len(rows)
+        total_rows = len(rows)
+        record.total_rows = total_rows
 
         for row_no, row in enumerate(rows, start=2):
             if all(cell is None or str(cell).strip() == "" for cell in row):
@@ -146,24 +148,34 @@ def import_excel(
             ))
             success += 1
 
-        # 生成待接收清单
-        notice = models.InboundNotice(
-            notice_no=gen_no(db, models.InboundNotice, "IN", "notice_no"),
-            project_id=project_id, customer_id=customer_id, source="import",
-            import_record_id=record.id, status="pending",
-        )
-        db.add(notice); db.flush()
-        for it in items:
-            it.notice_id = notice.id
-            db.add(it)
-
-        record.status = "success" if success > 0 else "failed"
+        # 仅在存在成功转换的行时才生成待接收清单；全部失败时只记录日志，
+        # 避免失败导入造成待接收清单数量自增。
         record.success_rows = success
         record.error_log = "\n".join(errors) if errors else None
+        notice_id = None
+        if success > 0:
+            notice = models.InboundNotice(
+                notice_no=gen_no(db, models.InboundNotice, "IN", "notice_no"),
+                project_id=project_id, customer_id=customer_id, source="import",
+                import_record_id=record.id, status="pending",
+            )
+            db.add(notice); db.flush()
+            for it in items:
+                it.notice_id = notice.id
+                db.add(it)
+            notice_id = notice.id
+
+        record.status = "success" if success > 0 else "failed"
         db.commit()
-        return Resp(data={"record_id": record.id, "notice_id": notice.id, "success": success, "errors": errors})
+        return Resp(data={"record_id": record.id, "notice_id": notice_id, "success": success, "errors": errors})
     except Exception as e:
+        # 生成失败时回滚，避免残留的清单/明细被一并提交；仅保留导入日志
+        db.rollback()
+        record.total_rows = total_rows
+        record.success_rows = success
         record.status = "failed"
-        record.error_log = str(e)
+        row_errors = "\n".join(errors)
+        detail = f"生成待接收清单失败：{e}"
+        record.error_log = (row_errors + "\n" + detail) if row_errors else detail
         db.commit()
-        return Resp(code=1, message=f"解析失败：{e}", data={"record_id": record.id})
+        return Resp(code=1, message=f"解析失败：{e}", data={"record_id": record.id, "notice_id": None})
