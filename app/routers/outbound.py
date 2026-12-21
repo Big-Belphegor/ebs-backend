@@ -5,7 +5,7 @@ from ..database import get_db
 from ..schemas import OutboundIn, Resp
 from ..auth import get_current_user
 from .. import models
-from ..utils import to_dict, to_list, gen_no
+from ..utils import to_dict, to_list, gen_no, ensure_project_active
 
 router = APIRouter(prefix="/outbound", tags=["出库"])
 
@@ -38,6 +38,7 @@ def create_order(payload: OutboundIn, db: Session = Depends(get_db), user=Depend
     - full：按该客户+项目下全部可用库存出库
     分配规则：按批次先到先出（FIFO），逐批扣减 available_qty，记录每笔来源批次用于追溯。
     """
+    ensure_project_active(db, payload.project_id)
     order = models.OutboundOrder(
         outbound_no=gen_no(db, models.OutboundOrder, "OUT", "outbound_no"),
         project_id=payload.project_id, customer_id=payload.customer_id,

@@ -6,7 +6,7 @@ from ..database import get_db
 from ..schemas import WorkOrderIn, StepIn, FinishIn, LossIn, Resp
 from ..auth import get_current_user
 from .. import models
-from ..utils import to_dict, to_list, gen_no
+from ..utils import to_dict, to_list, gen_no, ensure_project_active
 
 router = APIRouter(prefix="/processing", tags=["加工与损耗"])
 
@@ -35,6 +35,7 @@ def get_work_order(oid: int, db: Session = Depends(get_db), user=Depends(get_cur
 @router.post("/work-orders", response_model=Resp)
 def create_work_order(payload: WorkOrderIn, db: Session = Depends(get_db), user=Depends(get_current_user)):
     """创建工单：校验并锁定来源批次库存。"""
+    ensure_project_active(db, payload.project_id)
     route = db.query(models.ProcessRoute).filter(models.ProcessRoute.id == payload.process_route_id).first()
     if not route:
         raise HTTPException(status_code=404, detail="工艺路线不存在")

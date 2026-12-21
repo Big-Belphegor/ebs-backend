@@ -28,6 +28,7 @@ class ProjectIn(BaseModel):
     code: str
     description: Optional[str] = None
     status: int = 1
+    customer_id: Optional[int] = None
 
 
 class CustomerIn(BaseModel):
@@ -36,6 +37,7 @@ class CustomerIn(BaseModel):
     contact: Optional[str] = None
     phone: Optional[str] = None
     status: int = 1
+    project_ids: Optional[List[int]] = None
 
 
 class UserIn(BaseModel):

@@ -6,7 +6,7 @@ from ..database import get_db
 from ..schemas import NoticeIn, ReceiveIn, InspectionIn, Resp
 from ..auth import get_current_user
 from .. import models
-from ..utils import to_dict, to_list, gen_no, resolve_internal_material
+from ..utils import to_dict, to_list, gen_no, resolve_internal_material, ensure_project_active
 
 router = APIRouter(prefix="/inbound", tags=["收货与质检"])
 
@@ -37,6 +37,7 @@ def get_notice(nid: int, db: Session = Depends(get_db), user=Depends(get_current
 
 @router.post("/notices", response_model=Resp)
 def create_notice(payload: NoticeIn, db: Session = Depends(get_db), user=Depends(get_current_user)):
+    ensure_project_active(db, payload.project_id)
     notice = models.InboundNotice(
         notice_no=gen_no(db, models.InboundNotice, "IN", "notice_no"),
         project_id=payload.project_id, customer_id=payload.customer_id,

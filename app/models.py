@@ -18,7 +18,8 @@ class Project(Base, TimestampMixin):
     name = Column(String(100), nullable=False, comment="项目名称")
     code = Column(String(50), nullable=False, unique=True, comment="项目编码")
     description = Column(Text, comment="项目描述")
-    status = Column(SmallInteger, default=1, comment="1启用 0停用")
+    status = Column(SmallInteger, default=1, comment="1在线/启用 0下线/停用")
+    customer_id = Column(BigInteger, comment="关联甲方ID（一个项目只关联一个甲方）")
 
 
 class Customer(Base, TimestampMixin):
@@ -29,6 +30,7 @@ class Customer(Base, TimestampMixin):
     contact = Column(String(50), comment="联系人")
     phone = Column(String(20), comment="联系电话")
     status = Column(SmallInteger, default=1)
+    project_ids = Column(JSON, comment="关联项目ID数组（一个甲方可关联多个项目）")
 
 
 class User(Base, TimestampMixin):

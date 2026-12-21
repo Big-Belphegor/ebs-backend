@@ -1,6 +1,7 @@
 import io
 from datetime import datetime
 from decimal import Decimal
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
 from . import models
 
@@ -32,6 +33,25 @@ def to_dict(obj) -> dict:
 
 def to_list(objs) -> list:
     return [to_dict(o) for o in objs]
+
+
+def ensure_project_active(db: Session, project_id: int):
+    """校验项目存在、未删除且在线（status=1）。
+
+    下线项目在列表中仍然可见，但禁止再被新建的业务单据关联。
+    """
+    project = (
+        db.query(models.Project)
+        .filter(
+            models.Project.id == project_id,
+            models.Project.is_deleted == 0,
+            models.Project.status == 1,
+        )
+        .first()
+    )
+    if not project:
+        raise HTTPException(status_code=400, detail="项目不存在或已下线，无法关联")
+    return project
 
 
 def resolve_internal_material(db: Session, customer_material_id: int):

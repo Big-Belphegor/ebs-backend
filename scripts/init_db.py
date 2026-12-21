@@ -53,6 +53,24 @@ def create_tables():
     return tables
 
 
+def migrate_columns():
+    """为已存在的表幂等补充新增列（create_all 不会修改已有表结构）。"""
+    print("[2.5/4] 检查并补充新增列 ...")
+    engine = create_engine(settings.DATABASE_URL)
+    insp = inspect(engine)
+    existing = {t: {c["name"] for c in insp.get_columns(t)} for t in insp.get_table_names()}
+    wanted = {
+        "project": {"customer_id": "BIGINT"},
+        "customer": {"project_ids": "JSON"},
+    }
+    with engine.begin() as conn:
+        for table, cols in wanted.items():
+            for col, coltype in cols.items():
+                if table in existing and col not in existing[table]:
+                    conn.execute(text(f"ALTER TABLE `{table}` ADD COLUMN `{col}` {coltype} NULL"))
+                    print(f"      已补充 {table}.{col}")
+
+
 def create_admin():
     print("[3/4] 初始化管理员账号 ...")
     db = SessionLocal()
@@ -94,6 +112,7 @@ if __name__ == "__main__":
     print("=" * 50)
     create_database()
     tables = create_tables()
+    migrate_columns()
     create_admin()
     verify(tables)
     print("=" * 50)
