@@ -9,7 +9,7 @@ WORKDIR /app
 
 # 先装依赖，利用 Docker 层缓存； cryptographic / bcrypt 等均有 manylinux wheel
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt -i https://mirrors.aliyun.com/pypi/simple/
 
 # 应用代码（.env 由 compose 的 env_file 注入，不进镜像）
 COPY app/ ./app/
