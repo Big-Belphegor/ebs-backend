@@ -1,0 +1,101 @@
+"""数据库初始化脚本（幂等，可重复运行）。
+
+步骤：
+1. 连接 MySQL 服务器，创建 ebs 数据库（若不存在）
+2. 创建全部业务表
+3. 创建默认管理员 admin/admin123（若不存在）
+4. 验证表数量与管理员账号
+"""
+import sys
+import os
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import pymysql
+from sqlalchemy import create_engine, inspect, text
+from app.config import settings
+from app.database import SessionLocal
+from app.models import Base, User
+from app.auth import hash_password
+
+
+def create_database():
+    if settings.USE_SQLITE:
+        print("[1/4] 使用 SQLite，跳过建库步骤")
+        return
+    print(f"[1/4] 连接 MySQL {settings.DB_HOST}:{settings.DB_PORT} 并检查数据库 {settings.DB_NAME} ...")
+    conn = pymysql.connect(
+        host=settings.DB_HOST,
+        port=settings.DB_PORT,
+        user=settings.DB_USER,
+        password=settings.DB_PASSWORD,
+        connect_timeout=10,
+    )
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"CREATE DATABASE IF NOT EXISTS `{settings.DB_NAME}` "
+                "DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+            )
+        conn.commit()
+        print(f"      数据库 {settings.DB_NAME} 就绪")
+    finally:
+        conn.close()
+
+
+def create_tables():
+    print("[2/4] 创建全部业务表 ...")
+    engine = create_engine(settings.DATABASE_URL)
+    Base.metadata.create_all(bind=engine)
+    insp = inspect(engine)
+    tables = insp.get_table_names()
+    print(f"      完成，共 {len(tables)} 张表")
+    return tables
+
+
+def create_admin():
+    print("[3/4] 初始化管理员账号 ...")
+    db = SessionLocal()
+    try:
+        admin = db.query(User).filter(User.username == "admin").first()
+        if admin:
+            print("      管理员 admin 已存在，跳过")
+        else:
+            db.add(User(
+                username="admin",
+                password_hash=hash_password("admin123"),
+                real_name="系统管理员",
+                role="admin",
+                project_ids=None,
+                status=1,
+            ))
+            db.commit()
+            print("      管理员 admin 创建成功（初始密码 admin123）")
+    finally:
+        db.close()
+
+
+def verify(tables):
+    print("[4/4] 验证初始化结果 ...")
+    db = SessionLocal()
+    try:
+        admin = db.query(User).filter(User.username == "admin").first()
+        assert admin is not None, "管理员账号不存在"
+        assert len(tables) >= 20, f"表数量异常：{len(tables)}"
+        print(f"      表数量：{len(tables)}（正常）")
+        print(f"      管理员：{admin.username} / role={admin.role}（正常）")
+    finally:
+        db.close()
+
+
+if __name__ == "__main__":
+    print("=" * 50)
+    print("EBS 数据库初始化")
+    print("=" * 50)
+    create_database()
+    tables = create_tables()
+    create_admin()
+    verify(tables)
+    print("=" * 50)
+    print("初始化完成，全部检查通过")
+    print("=" * 50)
