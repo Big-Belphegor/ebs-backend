@@ -26,7 +26,33 @@ def get_order(oid: int, db: Session = Depends(get_db), user=Depends(get_current_
     if not o:
         raise HTTPException(status_code=404, detail="出库单不存在")
     data = to_dict(o)
-    data["details"] = to_list(db.query(models.OutboundDetail).filter(models.OutboundDetail.outbound_id == oid).all())
+    details = db.query(models.OutboundDetail).filter(models.OutboundDetail.outbound_id == oid).all()
+    detail_list = to_list(details)
+
+    # 明细展示字段升级：内部物料ID -> 内部物料名称，库位ID -> 库位Code
+    im_ids = {d.internal_material_id for d in details}
+    loc_ids = {d.location_id for d in details}
+    im_names = {}
+    loc_codes = {}
+    if im_ids:
+        im_names = {
+            m.id: m.name
+            for m in db.query(models.InternalMaterial)
+            .filter(models.InternalMaterial.id.in_(im_ids), models.InternalMaterial.is_deleted == 0)
+            .all()
+        }
+    if loc_ids:
+        loc_codes = {
+            l.id: l.code
+            for l in db.query(models.Location)
+            .filter(models.Location.id.in_(loc_ids), models.Location.is_deleted == 0)
+            .all()
+        }
+    for d in detail_list:
+        d["internal_material_name"] = im_names.get(d["internal_material_id"], "")
+        d["location_code"] = loc_codes.get(d["location_id"], "")
+
+    data["details"] = detail_list
     return Resp(data=data)
 
 
@@ -90,6 +116,8 @@ def check_order(oid: int, db: Session = Depends(get_db), user=Depends(get_curren
     o = db.query(models.OutboundOrder).filter(models.OutboundOrder.id == oid).first()
     if not o:
         raise HTTPException(status_code=404, detail="出库单不存在")
+    if o.status not in ("created", "picking"):
+        raise HTTPException(status_code=400, detail="出库单状态不允许复核")
     o.status = "checked"
     db.commit()
     return Resp(data={"status": o.status})
@@ -124,3 +152,35 @@ def ship_order(oid: int, db: Session = Depends(get_db), user=Depends(get_current
     o.status = "shipped"
     db.commit()
     return Resp(data={"status": o.status})
+
+
+@router.post("/orders/{oid}/withdraw", response_model=Resp)
+def withdraw_order(oid: int, db: Session = Depends(get_db), user=Depends(get_current_user)):
+    """撤回：发运前终止出库，将已占用的可用量回补库存，单据保留并以状态体现。"""
+    o = db.query(models.OutboundOrder).filter(models.OutboundOrder.id == oid).first()
+    if not o:
+        raise HTTPException(status_code=404, detail="出库单不存在")
+    if o.status not in ("created", "checked"):
+        raise HTTPException(status_code=400, detail="出库单状态不允许撤回（仅未发运单据可撤回）")
+
+    details = db.query(models.OutboundDetail).filter(models.OutboundDetail.outbound_id == oid).all()
+    restored = 0.0
+    for d in details:
+        inv = db.query(models.Inventory).filter(
+            models.Inventory.batch_id == d.batch_id,
+            models.Inventory.location_id == d.location_id,
+            models.Inventory.is_deleted == 0,
+        ).first()
+        if inv:
+            inv.available_qty += d.qty
+            restored += float(d.qty)
+
+    o.status = "withdrawn"
+    db.add(models.OperationLog(
+        user_id=user.id,
+        module="outbound",
+        action="withdraw",
+        detail={"outbound_id": o.id, "outbound_no": o.outbound_no, "restored_qty": restored},
+    ))
+    db.commit()
+    return Resp(data={"status": o.status, "restored_qty": restored})

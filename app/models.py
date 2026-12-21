@@ -242,7 +242,7 @@ class OutboundOrder(Base, TimestampMixin):
     project_id = Column(BigInteger, nullable=False)
     customer_id = Column(BigInteger, nullable=False)
     type = Column(String(20), nullable=False, comment="partial / full")
-    status = Column(String(20), default="created", comment="created/picking/checked/shipped")
+    status = Column(String(20), default="created", comment="created/picking/checked/shipped/withdrawn")
     remark = Column(Text)
 
 
