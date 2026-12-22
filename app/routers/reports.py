@@ -20,6 +20,7 @@ DIM_LABELS = {
     "project": "项目",
     "customer": "甲方",
     "batch": "收货批次",
+    "spool": "盘（生产批号）",
     "internal_material": "内部物料",
     "month": "月份",
 }
@@ -88,6 +89,8 @@ def _build_multidim_rows(db: Session, dims: list, start: date = None, end: date 
                 vals["customer"] = customers.get(batch.customer_id, str(batch.customer_id))
             elif d == "batch":
                 vals["batch"] = batch.batch_no
+            elif d == "spool":
+                vals["spool"] = batch.spool_no or batch.batch_no
             elif d == "internal_material":
                 vals["internal_material"] = imats.get(batch.internal_material_id, str(batch.internal_material_id))
             elif d == "month":
@@ -221,14 +224,21 @@ def export_multidim(
 
 @router.get("/batch-trace/{batch_id}", response_model=dict)
 def batch_trace(batch_id: int, db: Session = Depends(get_db), user=Depends(get_current_user)):
-    """批次全链路追溯：批次 → 收货 → 质检 → 工单 → 出库。"""
+    """盘全链路追溯：盘 → 收货 → 质检 → 工单 → 出库。"""
     b = db.query(models.Batch).filter(models.Batch.id == batch_id).first()
     if not b:
-        return {"code": 1, "message": "批次不存在", "data": None}
+        return {"code": 1, "message": "盘不存在", "data": None}
     receipt = db.query(models.GoodsReceipt).filter(models.GoodsReceipt.id == b.receipt_id).first()
     inspections = db.query(models.QualityInspection).filter(models.QualityInspection.receipt_item_id == batch_id).all()
-    all_wo = db.query(models.WorkOrder).all()
-    work_orders = [w for w in all_wo if batch_id in (w.source_batch_ids or [])]
+    wo_ids = [
+        d.work_order_id for d in db.query(models.WorkOrderSpool).filter(
+            models.WorkOrderSpool.batch_id == batch_id, models.WorkOrderSpool.is_deleted == 0
+        ).all()
+    ]
+    work_orders = db.query(models.WorkOrder).filter(models.WorkOrder.id.in_(wo_ids)).all() if wo_ids else []
+    wo_spools = db.query(models.WorkOrderSpool).filter(
+        models.WorkOrderSpool.batch_id == batch_id, models.WorkOrderSpool.is_deleted == 0
+    ).all()
     outbounds = db.query(models.OutboundDetail, models.OutboundOrder).join(
         models.OutboundOrder, models.OutboundDetail.outbound_id == models.OutboundOrder.id
     ).filter(models.OutboundDetail.batch_id == batch_id).all()
@@ -237,5 +247,6 @@ def batch_trace(batch_id: int, db: Session = Depends(get_db), user=Depends(get_c
         "receipt": to_dict(receipt),
         "inspections": to_list(inspections),
         "work_orders": to_list(work_orders),
+        "work_order_spools": to_list(wo_spools),
         "outbounds": [{"detail": to_dict(d), "order": to_dict(o)} for d, o in outbounds],
     }}

@@ -90,21 +90,11 @@ class ProcessRoute(Base, TimestampMixin):
     status = Column(SmallInteger, default=1)
 
 
-class ImportTemplate(Base, TimestampMixin):
-    __tablename__ = "import_template"
-    id = Column(PK, primary_key=True, autoincrement=True)
-    name = Column(String(100), nullable=False, comment="模板名称")
-    scene = Column(String(50), nullable=False, index=True, comment="inbound_notice / material / mapping")
-    fields = Column(JSON, nullable=False, comment="字段定义数组")
-    status = Column(SmallInteger, default=1)
-    created_by = Column(BigInteger)
-
-
 class ImportRecord(Base, TimestampMixin):
     __tablename__ = "import_record"
     id = Column(PK, primary_key=True, autoincrement=True)
-    template_id = Column(BigInteger, nullable=False, index=True, comment="模板ID")
     file_url = Column(String(255), nullable=False, comment="文件地址")
+    file_name = Column(String(255), comment="原始文件名")
     status = Column(String(20), default="pending", comment="pending/processing/success/failed")
     total_rows = Column(Integer, default=0)
     success_rows = Column(Integer, default=0)
@@ -129,10 +119,12 @@ class InboundNoticeItem(Base, TimestampMixin):
     id = Column(PK, primary_key=True, autoincrement=True)
     notice_id = Column(BigInteger, nullable=False, index=True)
     item_no = Column(String(50), unique=True, index=True, comment="明细标识号：INI+日期+行序号+随机串")
+    spool_no = Column(String(100), index=True, comment="生产批号：该行物料（盘）的唯一标识")
     raw_code = Column(String(100), comment="Excel原始客户物料编码")
+    material_desc = Column(String(200), comment="物料描述（导入原样保留，不参与匹配）")
     customer_material_id = Column(BigInteger, comment="匹配到的客户物料ID")
-    qty = Column(Numeric(12, 3), nullable=False)
-    unit = Column(String(20))
+    qty = Column(Numeric(12, 3), nullable=False, comment="数量（米）：该盘长度")
+    unit = Column(String(20), default="m", comment="单位，固定为米")
     expected_date = Column(DateTime, comment="预计到货时间（明细级，精确到秒）")
     attrs = Column(JSON, comment="自定义字段值")
     status = Column(String(20), default="pending", comment="pending/matched")
@@ -163,17 +155,25 @@ class QualityInspection(Base, TimestampMixin):
 
 
 class Batch(Base, TimestampMixin):
+    """盘：库存管理的最小单元。一盘对应一条清单明细，收货时生成。
+
+    库存、库位、加工、出库全部以盘为单位；一盘只能位于一个库位。
+    """
     __tablename__ = "batch"
     id = Column(PK, primary_key=True, autoincrement=True)
-    batch_no = Column(String(50), nullable=False, unique=True, comment="收货批次号")
+    batch_no = Column(String(50), nullable=False, unique=True, comment="内部批次号")
+    spool_no = Column(String(100), index=True, comment="生产批号：盘的业务唯一标识")
+    notice_item_id = Column(BigInteger, index=True, comment="来源清单明细ID")
     receipt_id = Column(BigInteger, nullable=False, index=True)
     customer_id = Column(BigInteger, nullable=False, index=True)
     project_id = Column(BigInteger, nullable=False, index=True)
     customer_material_id = Column(BigInteger, nullable=False)
     internal_material_id = Column(BigInteger, nullable=False, index=True)
     receive_date = Column(Date)
-    qty = Column(Numeric(12, 3), comment="批次数量")
-    status = Column(String(20), default="stored", comment="stored/processing/shipped")
+    qty = Column(Numeric(12, 3), comment="到货长度（原始，不随加工出库变化）")
+    current_length = Column(Numeric(12, 3), comment="当前长度（米），随加工损耗与出库扣减")
+    unit = Column(String(20), default="m", comment="单位，固定为米")
+    status = Column(String(20), default="stored", comment="stored在库/processing加工中/shipped已出库")
 
 
 class Location(Base, TimestampMixin):
@@ -188,38 +188,56 @@ class Location(Base, TimestampMixin):
 
 
 class Inventory(Base, TimestampMixin):
+    """盘库存：一盘一条记录，location_id 即该盘当前所在库位。"""
     __tablename__ = "inventory"
     id = Column(PK, primary_key=True, autoincrement=True)
-    batch_id = Column(BigInteger, nullable=False, index=True)
+    batch_id = Column(BigInteger, nullable=False, index=True, comment="盘ID（一盘一条库存记录）")
     internal_material_id = Column(BigInteger, nullable=False, index=True)
     customer_id = Column(BigInteger, nullable=False, index=True)
     project_id = Column(BigInteger, nullable=False, index=True)
     location_id = Column(BigInteger, nullable=False)
-    qty = Column(Numeric(12, 3), nullable=False, comment="在库数量")
-    available_qty = Column(Numeric(12, 3), nullable=False, comment="可用数量")
-    locked_qty = Column(Numeric(12, 3), default=0, comment="锁定数量")
+    qty = Column(Numeric(12, 3), nullable=False, comment="在库长度（米）")
+    available_qty = Column(Numeric(12, 3), nullable=False, comment="可用长度")
+    locked_qty = Column(Numeric(12, 3), default=0, comment="锁定长度（加工中）")
 
 
 class WorkOrder(Base, TimestampMixin):
+    """加工工单（原盘加工）：投入的盘加工后仍在原盘，不产生新盘。
+
+    qty / output_qty / loss_qty 为明细汇总值，便于列表展示。
+    """
     __tablename__ = "work_order"
     id = Column(PK, primary_key=True, autoincrement=True)
     order_no = Column(String(50), nullable=False, unique=True, comment="工单号")
     project_id = Column(BigInteger, nullable=False)
     internal_material_id = Column(BigInteger, nullable=False)
     process_route_id = Column(BigInteger, nullable=False)
-    source_batch_ids = Column(JSON, comment="来源批次ID数组")
-    qty = Column(Numeric(12, 3))
-    output_qty = Column(Numeric(12, 3), comment="产出数量（归原批次）")
+    qty = Column(Numeric(12, 3), comment="投入总长度（汇总）")
+    output_qty = Column(Numeric(12, 3), comment="产出总长度（汇总）")
+    loss_qty = Column(Numeric(12, 3), comment="损耗总长度（汇总）")
     status = Column(String(20), default="created", comment="created/processing/done")
     handler = Column(String(50))
     start_time = Column(DateTime)
     end_time = Column(DateTime)
 
 
+class WorkOrderSpool(Base, TimestampMixin):
+    """工单投料明细：一行一盘。损耗由系统按「投入-产出」自动推导。"""
+    __tablename__ = "work_order_spool"
+    id = Column(PK, primary_key=True, autoincrement=True)
+    work_order_id = Column(BigInteger, nullable=False, index=True)
+    batch_id = Column(BigInteger, nullable=False, index=True, comment="盘ID")
+    input_length = Column(Numeric(12, 3), nullable=False, comment="投入长度（米）")
+    output_length = Column(Numeric(12, 3), comment="加工后长度（米），完工时回填")
+    loss_length = Column(Numeric(12, 3), comment="损耗长度（米）= 投入 - 产出")
+    reason = Column(String(200), comment="损耗原因")
+
+
 class WorkOrderStep(Base, TimestampMixin):
     __tablename__ = "work_order_step"
     id = Column(PK, primary_key=True, autoincrement=True)
     work_order_id = Column(BigInteger, nullable=False, index=True)
+    batch_id = Column(BigInteger, index=True, comment="盘ID，NULL表示整单维度")
     step_name = Column(String(100), nullable=False)
     seq = Column(Integer, nullable=False)
     qty_in = Column(Numeric(12, 3))
@@ -229,11 +247,12 @@ class WorkOrderStep(Base, TimestampMixin):
 
 
 class LossRecord(Base, TimestampMixin):
+    """损耗记录：完工时按盘自动写入，用于损耗追溯与报表统计。"""
     __tablename__ = "loss_record"
     id = Column(PK, primary_key=True, autoincrement=True)
     work_order_id = Column(BigInteger, nullable=False, index=True)
-    batch_id = Column(BigInteger, nullable=False)
-    qty = Column(Numeric(12, 3), nullable=False)
+    batch_id = Column(BigInteger, nullable=False, index=True, comment="盘ID")
+    qty = Column(Numeric(12, 3), nullable=False, comment="损耗长度（米）")
     reason = Column(String(200))
 
 
@@ -249,13 +268,15 @@ class OutboundOrder(Base, TimestampMixin):
 
 
 class OutboundDetail(Base, TimestampMixin):
+    """出库明细：一行一盘，记录该盘本次出库的长度。"""
     __tablename__ = "outbound_detail"
     id = Column(PK, primary_key=True, autoincrement=True)
     outbound_id = Column(BigInteger, nullable=False, index=True)
-    batch_id = Column(BigInteger, nullable=False, index=True, comment="来源批次（混拣追溯）")
+    batch_id = Column(BigInteger, nullable=False, index=True, comment="盘ID（追溯）")
+    spool_no = Column(String(100), comment="生产批号（冗余，便于展示）")
     internal_material_id = Column(BigInteger, nullable=False)
     location_id = Column(BigInteger, nullable=False)
-    qty = Column(Numeric(12, 3), nullable=False)
+    qty = Column(Numeric(12, 3), nullable=False, comment="出库长度（米）")
 
 
 class Quotation(Base, TimestampMixin):

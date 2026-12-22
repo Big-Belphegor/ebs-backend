@@ -5,7 +5,7 @@ from .auth import hash_password
 from .database import SessionLocal, engine
 from . import models
 from .routers import (
-    auth, basic, materials, templates, inbound, inventory,
+    auth, basic, materials, imports, inbound, inventory,
     processing, outbound, quotations, scan, reports,
 )
 
@@ -20,7 +20,7 @@ app.add_middleware(
 )
 
 ROUTERS = [
-    auth.router, basic.router, materials.router, templates.router,
+    auth.router, basic.router, materials.router, imports.router,
     inbound.router, inventory.router, processing.router, outbound.router,
     quotations.router, scan.router, reports.router,
 ]

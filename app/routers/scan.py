@@ -11,8 +11,26 @@ router = APIRouter(prefix="/scan", tags=["扫码与兜底"])
 
 @router.post("/parse", response_model=Resp)
 def parse(payload: ScanParseIn, db: Session = Depends(get_db), user=Depends(get_current_user)):
-    """解析扫码值：先匹配客户物料编码，再匹配内部物料编码。"""
+    """解析扫码值：先匹配生产批号（盘），再匹配客户物料编码，最后匹配内部物料编码。"""
     code = payload.raw_code.strip()
+
+    # 盘号（生产批号）优先：支持按盘扫码收货、上架、拣货、出库
+    batch = db.query(models.Batch).filter(
+        models.Batch.spool_no == code, models.Batch.is_deleted == 0
+    ).first()
+    if batch:
+        inv = db.query(models.Inventory).filter(
+            models.Inventory.batch_id == batch.id, models.Inventory.is_deleted == 0
+        ).first()
+        loc = db.query(models.Location).filter(models.Location.id == inv.location_id).first() if inv else None
+        return Resp(data={
+            "parsed": True, "type": "spool",
+            "spool": to_dict(batch),
+            "location_code": loc.code if loc else None,
+            "available_qty": float(inv.available_qty or 0) if inv else 0.0,
+            "scene": payload.scene, "actions": ["shelve", "pick", "outbound"],
+        })
+
     cm = db.query(models.CustomerMaterial).filter(
         models.CustomerMaterial.code == code, models.CustomerMaterial.is_deleted == 0
     ).first()

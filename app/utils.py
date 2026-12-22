@@ -1,6 +1,6 @@
 import io
-from datetime import datetime
-from decimal import Decimal
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 from . import models
@@ -86,3 +86,85 @@ def resolve_internal_material(db: Session, customer_material_id: int):
         .first()
     )
     return im, mapping.coefficient
+
+
+def parse_decimal(value):
+    """将 Excel 单元格值解析为 Decimal，失败返回 None。
+
+    长度统一用 Decimal，避免 float 带来的精度误差。
+    """
+    if value is None:
+        return None
+    if isinstance(value, Decimal):
+        return value
+    if isinstance(value, (int, float)):
+        return Decimal(str(value))
+    text = str(value).strip().replace(",", "")
+    if not text:
+        return None
+    try:
+        return Decimal(text)
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def parse_datetime(value):
+    """将 Excel 单元格值解析为 datetime，失败返回 None。
+
+    兼容 datetime/date 对象与常见字符串格式。
+    """
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, date):
+        return datetime(value.year, value.month, value.day)
+    text = str(value).strip()
+    if not text:
+        return None
+    text = text.replace("/", "-").replace(".", "-")
+    for fmt in (
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%Y-%m-%d",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y%m%d%H%M%S",
+        "%Y%m%d",
+    ):
+        try:
+            return datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def spool_exists(db: Session, customer_id: int, spool_no: str) -> bool:
+    """判断该甲方下生产批号是否已被占用（清单明细或已收货的盘）。
+
+    生产批号是盘的业务唯一标识，用于拦截重复导入，避免同一盘被重复建档。
+    """
+    if not spool_no:
+        return False
+    item = (
+        db.query(models.InboundNoticeItem)
+        .join(models.InboundNotice, models.InboundNoticeItem.notice_id == models.InboundNotice.id)
+        .filter(
+            models.InboundNotice.customer_id == customer_id,
+            models.InboundNotice.is_deleted == 0,
+            models.InboundNoticeItem.spool_no == spool_no,
+            models.InboundNoticeItem.is_deleted == 0,
+        )
+        .first()
+    )
+    if item:
+        return True
+    batch = (
+        db.query(models.Batch)
+        .filter(
+            models.Batch.customer_id == customer_id,
+            models.Batch.spool_no == spool_no,
+            models.Batch.is_deleted == 0,
+        )
+        .first()
+    )
+    return batch is not None

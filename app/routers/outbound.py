@@ -10,6 +10,10 @@ from ..utils import to_dict, to_list, gen_no, ensure_project_active
 router = APIRouter(prefix="/outbound", tags=["出库"])
 
 
+def _spool_label(batch) -> str:
+    return (batch.spool_no or batch.batch_no) if batch else "未知盘"
+
+
 @router.get("/orders", response_model=Resp)
 def list_orders(project_id: int = None, customer_id: int = None, db: Session = Depends(get_db), user=Depends(get_current_user)):
     q = db.query(models.OutboundOrder).filter(models.OutboundOrder.is_deleted == 0)
@@ -29,7 +33,7 @@ def get_order(oid: int, db: Session = Depends(get_db), user=Depends(get_current_
     details = db.query(models.OutboundDetail).filter(models.OutboundDetail.outbound_id == oid).all()
     detail_list = to_list(details)
 
-    # 明细展示字段升级：内部物料ID -> 内部物料名称，库位ID -> 库位Code
+    # 明细展示字段升级：内部物料ID -> 名称，库位ID -> Code，批号 -> 生产批号
     im_ids = {d.internal_material_id for d in details}
     loc_ids = {d.location_id for d in details}
     im_names = {}
@@ -48,9 +52,16 @@ def get_order(oid: int, db: Session = Depends(get_db), user=Depends(get_current_
             .filter(models.Location.id.in_(loc_ids), models.Location.is_deleted == 0)
             .all()
         }
+    batch_ids = {d.batch_id for d in details}
+    batches = {
+        b.id: b for b in db.query(models.Batch).filter(models.Batch.id.in_(batch_ids)).all()
+    } if batch_ids else {}
     for d in detail_list:
         d["internal_material_name"] = im_names.get(d["internal_material_id"], "")
         d["location_code"] = loc_codes.get(d["location_id"], "")
+        b = batches.get(d["batch_id"])
+        d["spool_no"] = b.spool_no if b else d.get("spool_no")
+        d["batch_no"] = b.batch_no if b else None
 
     data["details"] = detail_list
     return Resp(data=data)
@@ -58,13 +69,16 @@ def get_order(oid: int, db: Session = Depends(get_db), user=Depends(get_current_
 
 @router.post("/orders", response_model=Resp)
 def create_order(payload: OutboundIn, db: Session = Depends(get_db), user=Depends(get_current_user)):
-    """
-    创建出库单并自动跨批次混拣：
-    - partial：按传入明细数量分配
-    - full：按该客户+项目下全部可用库存出库
-    分配规则：按批次先到先出（FIFO），逐批扣减 available_qty，记录每笔来源批次用于追溯。
+    """按盘创建出库单，整盘出库。
+
+    - partial：按传入的盘整盘出库
+    - full：该项目+甲方下所有在库盘整盘出库，忽略 items
+    不存在一盘仅出库一部分的场景；盘不支持由系统自动拆分，需由业务指定具体盘。
     """
     ensure_project_active(db, payload.project_id)
+    if payload.type not in ("partial", "full"):
+        raise HTTPException(status_code=400, detail="出库类型必须为 partial 或 full")
+
     order = models.OutboundOrder(
         outbound_no=gen_no(db, models.OutboundOrder, "OUT", "outbound_no"),
         project_id=payload.project_id, customer_id=payload.customer_id,
@@ -72,40 +86,61 @@ def create_order(payload: OutboundIn, db: Session = Depends(get_db), user=Depend
     )
     db.add(order); db.flush()
 
-    allocations = []
-    for item in payload.items:
-        need = Decimal(str(item.qty))
-        # 查询该内部物料、客户、项目下可用库存，按批次到货日 FIFO
+    # 组装待出库的盘清单：整盘出库，出库长度即该盘全部可用长度
+    plan = []
+    if payload.type == "full":
         invs = (
             db.query(models.Inventory)
-            .join(models.Batch, models.Inventory.batch_id == models.Batch.id)
             .filter(
-                models.Inventory.internal_material_id == item.internal_material_id,
                 models.Inventory.customer_id == payload.customer_id,
                 models.Inventory.project_id == payload.project_id,
                 models.Inventory.available_qty > 0,
                 models.Inventory.is_deleted == 0,
             )
-            .order_by(models.Batch.receive_date, models.Batch.id)
+            .order_by(models.Inventory.batch_id)
             .all()
         )
-        total_available = sum((i.available_qty or 0) for i in invs)
-        if Decimal(str(total_available)) < need:
-            raise HTTPException(status_code=400, detail=f"内部物料 {item.internal_material_id} 可用量不足：可用 {total_available}，需要 {need}")
-
-        remain = need
+        if not invs:
+            raise HTTPException(status_code=400, detail="该项目+甲方下没有可出库的盘")
+        batch_ids = {i.batch_id for i in invs}
+        batches = {b.id: b for b in db.query(models.Batch).filter(models.Batch.id.in_(batch_ids)).all()}
         for inv in invs:
-            if remain <= 0:
-                break
-            take = min(inv.available_qty, remain)
-            inv.available_qty -= take
-            remain -= take
-            detail = models.OutboundDetail(
-                outbound_id=order.id, batch_id=inv.batch_id,
-                internal_material_id=item.internal_material_id, location_id=inv.location_id, qty=take,
-            )
-            db.add(detail); db.flush()
-            allocations.append(to_dict(detail))
+            plan.append((inv, batches.get(inv.batch_id), Decimal(str(inv.available_qty))))
+    else:
+        if not payload.items:
+            raise HTTPException(status_code=400, detail="分批出库必须指定至少一盘")
+        seen = set()
+        for item in payload.items:
+            if item.batch_id in seen:
+                raise HTTPException(status_code=400, detail=f"盘 {item.batch_id} 在出库单中重复")
+            seen.add(item.batch_id)
+
+            inv = db.query(models.Inventory).filter(
+                models.Inventory.batch_id == item.batch_id,
+                models.Inventory.is_deleted == 0,
+            ).first()
+            if not inv:
+                raise HTTPException(status_code=404, detail=f"盘 {item.batch_id} 无库存记录")
+            if inv.customer_id != payload.customer_id or inv.project_id != payload.project_id:
+                raise HTTPException(status_code=400, detail=f"盘 {item.batch_id} 不属于该甲方+项目")
+            batch = db.query(models.Batch).filter(models.Batch.id == item.batch_id).first()
+            need = Decimal(str(inv.available_qty or 0))
+            if need <= 0:
+                raise HTTPException(status_code=400, detail=f"盘 {_spool_label(batch)} 可用长度为 0，不可出库")
+            if Decimal(str(inv.locked_qty or 0)) > 0:
+                raise HTTPException(status_code=400, detail=f"盘 {_spool_label(batch)} 正在加工中，不可出库")
+            plan.append((inv, batch, need))
+
+    allocations = []
+    for inv, batch, need in plan:
+        inv.available_qty -= need
+        detail = models.OutboundDetail(
+            outbound_id=order.id, batch_id=inv.batch_id,
+            spool_no=batch.spool_no if batch else None,
+            internal_material_id=inv.internal_material_id, location_id=inv.location_id, qty=need,
+        )
+        db.add(detail); db.flush()
+        allocations.append(to_dict(detail))
 
     db.commit()
     return Resp(data={"outbound_id": order.id, "outbound_no": order.outbound_no, "allocations": allocations})
@@ -125,7 +160,7 @@ def check_order(oid: int, db: Session = Depends(get_db), user=Depends(get_curren
 
 @router.post("/orders/{oid}/ship", response_model=Resp)
 def ship_order(oid: int, db: Session = Depends(get_db), user=Depends(get_current_user)):
-    """发运：核对后扣减在库数量，更新状态。"""
+    """发运：整盘出库，盘从库存移除并标记为已出库。"""
     o = db.query(models.OutboundOrder).filter(models.OutboundOrder.id == oid).first()
     if not o:
         raise HTTPException(status_code=404, detail="出库单不存在")
@@ -135,19 +170,15 @@ def ship_order(oid: int, db: Session = Depends(get_db), user=Depends(get_current
     details = db.query(models.OutboundDetail).filter(models.OutboundDetail.outbound_id == oid).all()
     for d in details:
         inv = db.query(models.Inventory).filter(
-            models.Inventory.batch_id == d.batch_id, models.Inventory.location_id == d.location_id
+            models.Inventory.batch_id == d.batch_id, models.Inventory.is_deleted == 0
         ).first()
         if inv:
-            inv.qty -= d.qty
-            if inv.qty <= 0 and inv.available_qty <= 0:
-                db.delete(inv)
-
-    # 更新批次状态
-    batch_ids = {d.batch_id for d in details}
-    for bid in batch_ids:
-        b = db.query(models.Batch).filter(models.Batch.id == bid).first()
-        if b:
-            b.status = "shipped"
+            # 整盘出库：库存记录整体移除
+            db.delete(inv)
+        batch = db.query(models.Batch).filter(models.Batch.id == d.batch_id).first()
+        if batch:
+            batch.current_length = Decimal("0")
+            batch.status = "shipped"
 
     o.status = "shipped"
     db.commit()
@@ -156,7 +187,7 @@ def ship_order(oid: int, db: Session = Depends(get_db), user=Depends(get_current
 
 @router.post("/orders/{oid}/withdraw", response_model=Resp)
 def withdraw_order(oid: int, db: Session = Depends(get_db), user=Depends(get_current_user)):
-    """撤回：发运前终止出库，将已占用的可用量回补库存，单据保留并以状态体现。"""
+    """撤回：发运前终止出库，将已占用的可用长度回补库存，单据保留并以状态体现。"""
     o = db.query(models.OutboundOrder).filter(models.OutboundOrder.id == oid).first()
     if not o:
         raise HTTPException(status_code=404, detail="出库单不存在")
@@ -168,7 +199,6 @@ def withdraw_order(oid: int, db: Session = Depends(get_db), user=Depends(get_cur
     for d in details:
         inv = db.query(models.Inventory).filter(
             models.Inventory.batch_id == d.batch_id,
-            models.Inventory.location_id == d.location_id,
             models.Inventory.is_deleted == 0,
         ).first()
         if inv:

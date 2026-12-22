@@ -6,7 +6,10 @@ from ..database import get_db
 from ..schemas import NoticeIn, ReceiveIn, InspectionIn, Resp
 from ..auth import get_current_user
 from .. import models
-from ..utils import to_dict, to_list, gen_no, gen_item_no, resolve_internal_material, ensure_project_active
+from ..utils import (
+    to_dict, to_list, gen_no, gen_item_no,
+    resolve_internal_material, ensure_project_active, spool_exists,
+)
 
 router = APIRouter(prefix="/inbound", tags=["收货与质检"])
 
@@ -58,13 +61,24 @@ def create_notice(payload: NoticeIn, db: Session = Depends(get_db), user=Depends
     )
     db.add(notice); db.flush()
     item_dates = []
+    seen_spool_nos = set()
     for seq, item in enumerate(payload.items, start=1):
         if item.customer_material_id is None:
             raise HTTPException(status_code=400, detail="手工创建清单时每项必须指定 customer_material_id")
+        spool_no = (item.spool_no or "").strip()
+        if not spool_no:
+            raise HTTPException(status_code=400, detail="手工创建清单时每项必须指定生产批号（盘的唯一标识）")
+        if spool_no in seen_spool_nos:
+            raise HTTPException(status_code=400, detail=f"生产批号[{spool_no}]在本清单内重复")
+        if spool_exists(db, payload.customer_id, spool_no):
+            raise HTTPException(status_code=400, detail=f"生产批号[{spool_no}]已存在，不可重复建档")
+        seen_spool_nos.add(spool_no)
+
         db.add(models.InboundNoticeItem(
-            notice_id=notice.id, item_no=gen_item_no(seq), raw_code=item.raw_code,
+            notice_id=notice.id, item_no=gen_item_no(seq), spool_no=spool_no, raw_code=item.raw_code,
+            material_desc=item.material_desc,
             customer_material_id=item.customer_material_id,
-            qty=item.qty, unit=item.unit, attrs=item.attrs, status="matched",
+            qty=item.qty, unit=item.unit or "m", attrs=item.attrs, status="matched",
             expected_date=item.expected_date,
         ))
         if item.expected_date:
@@ -79,12 +93,12 @@ def create_notice(payload: NoticeIn, db: Session = Depends(get_db), user=Depends
 # ---------- 收货 ----------
 @router.post("/notices/{nid}/receive", response_model=Resp)
 def receive(nid: int, payload: ReceiveIn, db: Session = Depends(get_db), user=Depends(get_current_user)):
-    """按清单明细收货：生成批次、打上内部物料标、生成库存。"""
+    """按清单明细收货：每条明细生成一盘（batch），打上内部物料标并生成库存。"""
     notice = db.query(models.InboundNotice).filter(models.InboundNotice.id == nid, models.InboundNotice.is_deleted == 0).first()
     if not notice:
         raise HTTPException(status_code=404, detail="待接收清单不存在")
 
-    # 一个清单只允许生成一张收货单，避免重复收货产生重复批次与库存
+    # 一个清单只允许生成一张收货单，避免重复收货产生重复盘与库存
     existing_receipt = db.query(models.GoodsReceipt).filter(
         models.GoodsReceipt.notice_id == nid, models.GoodsReceipt.is_deleted == 0
     ).first()
@@ -101,6 +115,12 @@ def receive(nid: int, payload: ReceiveIn, db: Session = Depends(get_db), user=De
     )
     db.add(receipt); db.flush()
 
+    # 临时库位 TEMP（上架时再整盘转移）
+    temp_loc = db.query(models.Location).filter(models.Location.code == "TEMP").first()
+    if not temp_loc:
+        temp_loc = models.Location(code="TEMP", zone="临时区", rack="TEMP", level="0", position="0", status=1)
+        db.add(temp_loc); db.flush()
+
     batch_nos = []
     total_qty = Decimal("0")
     for ri in payload.items:
@@ -116,20 +136,28 @@ def receive(nid: int, payload: ReceiveIn, db: Session = Depends(get_db), user=De
         if internal is None:
             raise HTTPException(status_code=400, detail=f"客户物料 {item.customer_material_id} 未配置内部物料映射，无法打标")
 
+        if item.spool_no:
+            dup = db.query(models.Batch).filter(
+                models.Batch.customer_id == notice.customer_id,
+                models.Batch.spool_no == item.spool_no,
+                models.Batch.is_deleted == 0,
+            ).first()
+            if dup:
+                raise HTTPException(status_code=400, detail=f"生产批号[{item.spool_no}]已存在盘记录 {dup.batch_no}，不可重复收货")
+
         batch = models.Batch(
             batch_no=gen_no(db, models.Batch, "B", "batch_no"),
+            spool_no=item.spool_no,
+            notice_item_id=item.id,
             receipt_id=receipt.id, customer_id=notice.customer_id, project_id=notice.project_id,
             customer_material_id=item.customer_material_id, internal_material_id=internal.id,
-            receive_date=receipt.receive_date.date(), qty=ri.qty, status="stored",
+            receive_date=receipt.receive_date.date(), qty=ri.qty,
+            current_length=(ri.qty * coeff).quantize(Decimal("0.001")),
+            unit="m", status="stored",
         )
         db.add(batch); db.flush()
 
         internal_qty = (ri.qty * coeff).quantize(Decimal("0.001"))
-        # 临时库位 TEMP（上架时再转移）
-        temp_loc = db.query(models.Location).filter(models.Location.code == "TEMP").first()
-        if not temp_loc:
-            temp_loc = models.Location(code="TEMP", zone="临时区", rack="TEMP", level="0", position="0", status=1)
-            db.add(temp_loc); db.flush()
         db.add(models.Inventory(
             batch_id=batch.id, internal_material_id=internal.id, customer_id=notice.customer_id,
             project_id=notice.project_id, location_id=temp_loc.id,

@@ -93,28 +93,18 @@ class ProcessRouteIn(BaseModel):
 
 
 # ---------- 模板 / 导入 ----------
-class TemplateField(BaseModel):
-    key: str
-    label: str
-    type: str = "string"
-    required: bool = False
-    column_index: int = 0
-    rule: Optional[str] = None
-
-
-class TemplateIn(BaseModel):
-    name: str
-    scene: str
-    fields: List[TemplateField]
-    status: int = 1
+# 导入字段已固定为：物料编码、物料描述、生产批号、数量（米）、预计到货时间
+# 模板配置功能已移除，不再支持自定义字段。
 
 
 # ---------- 收货 / 质检 ----------
 class NoticeItemIn(BaseModel):
     raw_code: Optional[str] = None
+    spool_no: Optional[str] = None
+    material_desc: Optional[str] = None
     customer_material_id: Optional[int] = None
     qty: Decimal
-    unit: Optional[str] = None
+    unit: Optional[str] = "m"
     attrs: Optional[dict] = None
     expected_date: Optional[datetime] = None
 
@@ -129,7 +119,7 @@ class NoticeIn(BaseModel):
 
 class ReceiveItemIn(BaseModel):
     notice_item_id: int
-    qty: Decimal
+    qty: Decimal = Field(..., description="实收长度（米）")
 
 
 class ReceiveIn(BaseModel):
@@ -139,7 +129,7 @@ class ReceiveIn(BaseModel):
 
 
 class InspectionIn(BaseModel):
-    receipt_item_id: int
+    receipt_item_id: int = Field(..., description="盘ID（batch_id）")
     result: str
     checked_qty: Optional[Decimal] = None
     inspector: Optional[str] = None
@@ -148,49 +138,59 @@ class InspectionIn(BaseModel):
 
 # ---------- 库存 / 加工 ----------
 class ShelveIn(BaseModel):
+    """整盘上架：一盘只能位于一个库位，不支持按数量拆分。"""
     batch_id: int
     location_id: int
-    qty: Decimal
+
+
+class MoveIn(BaseModel):
+    """整盘移库。"""
+    batch_id: int
+    to_location_id: int
+
+
+class WorkOrderSpoolIn(BaseModel):
+    """整盘投入：投入长度固定为该盘当前全部可用长度，不支持只加工盘上部分长度。"""
+    batch_id: int = Field(..., description="盘ID")
 
 
 class WorkOrderIn(BaseModel):
     project_id: int
-    internal_material_id: int
     process_route_id: int
-    source_batch_ids: List[int]
-    qty: Decimal
+    items: List[WorkOrderSpoolIn] = Field(..., min_length=1)
     handler: Optional[str] = None
 
 
 class StepIn(BaseModel):
     step_name: str
     seq: int
+    batch_id: Optional[int] = None
     qty_in: Optional[Decimal] = None
     qty_out: Optional[Decimal] = None
     operator: Optional[str] = None
 
 
-class FinishIn(BaseModel):
-    output_qty: Decimal
-
-
-class LossIn(BaseModel):
+class FinishSpoolIn(BaseModel):
     batch_id: int
-    qty: Decimal
+    output_length: Decimal = Field(..., ge=0, description="加工后长度（米）")
     reason: Optional[str] = None
+
+
+class FinishIn(BaseModel):
+    items: List[FinishSpoolIn] = Field(..., min_length=1)
 
 
 # ---------- 出库 ----------
 class OutboundItemIn(BaseModel):
-    internal_material_id: int
-    qty: Decimal
+    """整盘出库：不存在一盘仅出库一部分的场景，出库长度固定为该盘全部可用长度。"""
+    batch_id: int = Field(..., description="盘ID")
 
 
 class OutboundIn(BaseModel):
     project_id: int
     customer_id: int
     type: str = "partial"
-    items: List[OutboundItemIn]
+    items: List[OutboundItemIn] = Field(default_factory=list, description="type=full 时可为空")
     remark: Optional[str] = None
 
 

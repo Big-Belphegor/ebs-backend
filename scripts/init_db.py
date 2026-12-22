@@ -62,7 +62,22 @@ def migrate_columns():
     wanted = {
         "project": {"customer_id": "BIGINT"},
         "customer": {"project_ids": "JSON"},
-        "inbound_notice_item": {"item_no": "VARCHAR(50)", "expected_date": "DATETIME"},
+        "inbound_notice_item": {
+            "item_no": "VARCHAR(50)",
+            "expected_date": "DATETIME",
+            "spool_no": "VARCHAR(100)",
+            "material_desc": "VARCHAR(200)",
+        },
+        "batch": {
+            "spool_no": "VARCHAR(100)",
+            "notice_item_id": "BIGINT",
+            "current_length": "DECIMAL(12,3)",
+            "unit": "VARCHAR(20)",
+        },
+        "work_order": {"loss_qty": "DECIMAL(12,3)"},
+        "work_order_step": {"batch_id": "BIGINT"},
+        "outbound_detail": {"spool_no": "VARCHAR(100)"},
+        "import_record": {"file_name": "VARCHAR(255)"},
     }
     with engine.begin() as conn:
         for table, cols in wanted.items():
