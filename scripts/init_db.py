@@ -62,6 +62,7 @@ def migrate_columns():
     wanted = {
         "project": {"customer_id": "BIGINT"},
         "customer": {"project_ids": "JSON"},
+        "inbound_notice_item": {"item_no": "VARCHAR(50)", "expected_date": "DATETIME"},
     }
     with engine.begin() as conn:
         for table, cols in wanted.items():

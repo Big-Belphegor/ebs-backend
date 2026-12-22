@@ -116,6 +116,7 @@ class NoticeItemIn(BaseModel):
     qty: Decimal
     unit: Optional[str] = None
     attrs: Optional[dict] = None
+    expected_date: Optional[datetime] = None
 
 
 class NoticeIn(BaseModel):

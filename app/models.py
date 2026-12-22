@@ -128,10 +128,12 @@ class InboundNoticeItem(Base, TimestampMixin):
     __tablename__ = "inbound_notice_item"
     id = Column(PK, primary_key=True, autoincrement=True)
     notice_id = Column(BigInteger, nullable=False, index=True)
+    item_no = Column(String(50), unique=True, index=True, comment="明细标识号：INI+日期+行序号+随机串")
     raw_code = Column(String(100), comment="Excel原始客户物料编码")
     customer_material_id = Column(BigInteger, comment="匹配到的客户物料ID")
     qty = Column(Numeric(12, 3), nullable=False)
     unit = Column(String(20))
+    expected_date = Column(DateTime, comment="预计到货时间（明细级，精确到秒）")
     attrs = Column(JSON, comment="自定义字段值")
     status = Column(String(20), default="pending", comment="pending/matched")
 

@@ -6,7 +6,7 @@ from ..database import get_db
 from ..schemas import NoticeIn, ReceiveIn, InspectionIn, Resp
 from ..auth import get_current_user
 from .. import models
-from ..utils import to_dict, to_list, gen_no, resolve_internal_material, ensure_project_active
+from ..utils import to_dict, to_list, gen_no, gen_item_no, resolve_internal_material, ensure_project_active
 
 router = APIRouter(prefix="/inbound", tags=["收货与质检"])
 
@@ -22,7 +22,20 @@ def list_notices(project_id: int = None, customer_id: int = None, status: str = 
         q = q.filter(models.InboundNotice.customer_id == customer_id)
     if status:
         q = q.filter(models.InboundNotice.status == status)
-    return Resp(data=to_list(q.order_by(models.InboundNotice.id.desc()).all()))
+    notices = q.order_by(models.InboundNotice.id.desc()).all()
+    data = to_list(notices)
+    # 批量补齐到货时间（执行收货动作的时间），避免逐条查询
+    notice_ids = [x.id for x in notices]
+    receipt_dates = {}
+    if notice_ids:
+        for r in db.query(models.GoodsReceipt).filter(
+            models.GoodsReceipt.notice_id.in_(notice_ids), models.GoodsReceipt.is_deleted == 0
+        ).all():
+            receipt_dates[r.notice_id] = r.receive_date
+    for d in data:
+        rd = receipt_dates.get(d["id"])
+        d["receive_date"] = rd.isoformat() if rd else None
+    return Resp(data=data)
 
 
 @router.get("/notices/{nid}", response_model=Resp)
@@ -44,13 +57,21 @@ def create_notice(payload: NoticeIn, db: Session = Depends(get_db), user=Depends
         source="manual", expected_date=payload.expected_date, status="pending", remark=payload.remark,
     )
     db.add(notice); db.flush()
-    for item in payload.items:
+    item_dates = []
+    for seq, item in enumerate(payload.items, start=1):
         if item.customer_material_id is None:
             raise HTTPException(status_code=400, detail="手工创建清单时每项必须指定 customer_material_id")
         db.add(models.InboundNoticeItem(
-            notice_id=notice.id, raw_code=item.raw_code, customer_material_id=item.customer_material_id,
+            notice_id=notice.id, item_no=gen_item_no(seq), raw_code=item.raw_code,
+            customer_material_id=item.customer_material_id,
             qty=item.qty, unit=item.unit, attrs=item.attrs, status="matched",
+            expected_date=item.expected_date,
         ))
+        if item.expected_date:
+            item_dates.append(item.expected_date)
+    # 主表预计到货取明细中最早时间，便于列表页统一展示
+    if item_dates:
+        notice.expected_date = min(item_dates).date()
     db.commit(); db.refresh(notice)
     return Resp(data={"id": notice.id, "notice_no": notice.notice_no})
 
@@ -62,6 +83,16 @@ def receive(nid: int, payload: ReceiveIn, db: Session = Depends(get_db), user=De
     notice = db.query(models.InboundNotice).filter(models.InboundNotice.id == nid, models.InboundNotice.is_deleted == 0).first()
     if not notice:
         raise HTTPException(status_code=404, detail="待接收清单不存在")
+
+    # 一个清单只允许生成一张收货单，避免重复收货产生重复批次与库存
+    existing_receipt = db.query(models.GoodsReceipt).filter(
+        models.GoodsReceipt.notice_id == nid, models.GoodsReceipt.is_deleted == 0
+    ).first()
+    if existing_receipt:
+        raise HTTPException(
+            status_code=400,
+            detail=f"该清单已生成收货单 {existing_receipt.receipt_no}，不可重复收货",
+        )
 
     receipt = models.GoodsReceipt(
         receipt_no=gen_no(db, models.GoodsReceipt, "GR", "receipt_no"),

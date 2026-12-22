@@ -14,6 +14,19 @@ def gen_no(db: Session, model, prefix: str, field: str) -> str:
     return f"{prefix}{today}{count:04d}"
 
 
+def gen_item_no(seq: int) -> str:
+    """生成清单明细标识号，格式：INI + 日期 + 4位行序号 + 4位随机串。
+
+    行序号标识该物料在清单中的位置，随机串保证并发/批量导入时唯一。
+    """
+    import random
+    import string
+
+    today = datetime.now().strftime("%Y%m%d")
+    suffix = "".join(random.choices(string.ascii_uppercase + string.digits, k=4))
+    return f"INI{today}-{seq:04d}-{suffix}"
+
+
 def to_dict(obj) -> dict:
     """将 ORM 对象转为 dict，Decimal 转 float，日期转字符串。"""
     if obj is None:
