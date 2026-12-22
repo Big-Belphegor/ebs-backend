@@ -106,6 +106,7 @@ def add_item(qid: int, payload: QuotationItemIn, db: Session = Depends(get_db), 
         extensible=1,
     )
     db.add(item); db.commit(); db.refresh(item)
+    _recalc_total(db, qid)
     return Resp(data=to_dict(item))
 
 
