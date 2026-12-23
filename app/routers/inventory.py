@@ -4,7 +4,7 @@ from ..database import get_db
 from ..schemas import ShelveIn, MoveIn, Resp
 from ..auth import get_current_user, require_access, ROLE_WAREHOUSE, ROLE_VIEWER
 from .. import models
-from ..utils import to_dict, to_list
+from ..utils import to_dict, to_list, batch_process_progress_map
 
 # 仓储作业：仓储可读写，查看仅可读，管理员全部权限
 router = APIRouter(
@@ -76,6 +76,7 @@ def list_inventory(internal_material_id: int = None, project_id: int = None, cus
     im_names = {
         m.id: m.name for m in db.query(models.InternalMaterial).filter(models.InternalMaterial.id.in_(im_ids)).all()
     } if im_ids else {}
+    progress = batch_process_progress_map(db, batch_ids)
 
     data = []
     for inv in invs:
@@ -86,6 +87,7 @@ def list_inventory(internal_material_id: int = None, project_id: int = None, cus
             "batch_no": b.batch_no if b else None,
             "spool_no": b.spool_no if b else None,
             "spool_status": b.status if b else None,
+            "process_progress": progress.get(inv.batch_id, "unprocessed"),
             "initial_length": float(b.qty) if b and b.qty is not None else None,
             "current_length": float(b.current_length) if b and b.current_length is not None else None,
             "unit": b.unit if b else "m",

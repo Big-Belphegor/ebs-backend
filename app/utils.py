@@ -138,6 +138,36 @@ def parse_datetime(value):
     return None
 
 
+def batch_process_progress_map(db: Session, batch_ids):
+    """按盘推导加工进度：unprocessed 未加工 / processing 加工中 / done 完成加工。
+
+    依据工单投料明细及工单状态推导（无需额外存储字段）：
+    - 存在未完工工单（created/processing）的投料盘 -> 加工中（优先）
+    - 否则存在已完工工单（done）的投料盘 -> 完成加工
+    - 其他 -> 未加工
+    """
+    if not batch_ids:
+        return {}
+    rows = (
+        db.query(models.WorkOrderSpool.batch_id, models.WorkOrder.status)
+        .join(models.WorkOrder, models.WorkOrderSpool.work_order_id == models.WorkOrder.id)
+        .filter(
+            models.WorkOrderSpool.batch_id.in_(batch_ids),
+            models.WorkOrderSpool.is_deleted == 0,
+            models.WorkOrder.is_deleted == 0,
+        )
+        .all()
+    )
+    progress = {}
+    for batch_id, wo_status in rows:
+        if wo_status == "done":
+            if progress.get(batch_id) != "processing":
+                progress[batch_id] = "done"
+        else:
+            progress[batch_id] = "processing"
+    return progress
+
+
 def spool_exists(db: Session, customer_id: int, spool_no: str) -> bool:
     """判断该甲方下生产批号是否已被占用（清单明细或已收货的盘）。
 
