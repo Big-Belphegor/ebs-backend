@@ -49,6 +49,16 @@ class UserIn(BaseModel):
     status: int = 1
 
 
+class UserUpdateIn(BaseModel):
+    """编辑用户：密码留空表示不修改密码。"""
+    username: Optional[str] = None
+    password: Optional[str] = None
+    real_name: Optional[str] = None
+    role: Optional[str] = None
+    project_ids: Optional[List[int]] = None
+    status: Optional[int] = None
+
+
 # ---------- 物料 / 映射 / 工艺 ----------
 class CustomerMaterialIn(BaseModel):
     customer_id: int

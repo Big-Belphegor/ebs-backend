@@ -4,11 +4,15 @@ from ..database import get_db
 from ..schemas import (
     CustomerMaterialIn, InternalMaterialIn, MappingIn, MappingBatchIn, ProcessRouteIn, Resp
 )
-from ..auth import get_current_user
+from ..auth import get_current_user, require_access, ROLE_WAREHOUSE, ROLE_VIEWER
 from .. import models
 from ..utils import to_dict, to_list
 
-router = APIRouter(prefix="/materials", tags=["物料与映射"])
+# 物料/映射/工艺：仅管理员可写；仓储/查看角色只读（供仓储作业下拉选择）
+router = APIRouter(
+    prefix="/materials", tags=["物料与映射"],
+    dependencies=[Depends(require_access(read_roles={ROLE_WAREHOUSE, ROLE_VIEWER}))],
+)
 
 
 # ---------- 客户物料 ----------

@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from .config import settings
-from .auth import hash_password
+from .auth import hash_password, cleanup_invalid_roles
 from .database import SessionLocal, engine
 from . import models
 from .routers import (
@@ -45,6 +45,7 @@ def startup():
                 status=1,
             ))
             db.commit()
+        cleanup_invalid_roles(db)
     finally:
         db.close()
 

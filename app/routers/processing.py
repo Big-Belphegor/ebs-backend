@@ -4,11 +4,17 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from ..database import get_db
 from ..schemas import WorkOrderIn, StepIn, FinishIn, Resp
-from ..auth import get_current_user
+from ..auth import get_current_user, require_access, ROLE_WAREHOUSE, ROLE_VIEWER
 from .. import models
 from ..utils import to_dict, to_list, gen_no, ensure_project_active
 
-router = APIRouter(prefix="/processing", tags=["加工与损耗"])
+# 仓储作业：仓储可读写，查看仅可读，管理员全部权限
+router = APIRouter(
+    prefix="/processing", tags=["加工与损耗"],
+    dependencies=[Depends(require_access(
+        read_roles={ROLE_WAREHOUSE, ROLE_VIEWER}, write_roles={ROLE_WAREHOUSE},
+    ))],
+)
 
 
 def _load_spools(db: Session, work_order_id: int):

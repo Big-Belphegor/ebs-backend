@@ -3,11 +3,15 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from ..database import get_db
 from ..schemas import QuotationItemIn, Resp
-from ..auth import get_current_user
+from ..auth import get_current_user, require_access, ROLE_VIEWER
 from .. import models
 from ..utils import to_dict, to_list, gen_no, resolve_internal_material
 
-router = APIRouter(prefix="/quotations", tags=["报价"])
+# 报价管理仅管理员可操作；查看角色只读（供首页看板统计草稿报价数）
+router = APIRouter(
+    prefix="/quotations", tags=["报价"],
+    dependencies=[Depends(require_access(read_roles={ROLE_VIEWER}))],
+)
 
 
 @router.get("", response_model=Resp)

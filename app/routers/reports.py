@@ -10,11 +10,15 @@ from openpyxl.styles import Alignment, Font
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..auth import get_current_user
+from ..auth import get_current_user, require_access
 from .. import models
 from ..utils import to_dict, to_list
 
-router = APIRouter(prefix="/reports", tags=["统计报表"])
+# 多维统计/追溯仅管理员可访问
+router = APIRouter(
+    prefix="/reports", tags=["统计报表"],
+    dependencies=[Depends(require_access())],
+)
 
 DIM_LABELS = {
     "project": "项目",

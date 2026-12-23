@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from ..database import get_db
 from ..schemas import ScanParseIn, ScanRecordIn, ScanResolveIn, Resp
-from ..auth import get_current_user
+from ..auth import get_current_user, require_roles, require_access, ROLE_ADMIN, ROLE_WAREHOUSE, ROLE_VIEWER
 from .. import models
 from ..utils import to_dict, to_list
 
@@ -10,7 +10,8 @@ router = APIRouter(prefix="/scan", tags=["扫码与兜底"])
 
 
 @router.post("/parse", response_model=Resp)
-def parse(payload: ScanParseIn, db: Session = Depends(get_db), user=Depends(get_current_user)):
+def parse(payload: ScanParseIn, db: Session = Depends(get_db),
+          user=Depends(require_roles(ROLE_WAREHOUSE))):
     """解析扫码值：先匹配生产批号（盘），再匹配客户物料编码，最后匹配内部物料编码。"""
     code = payload.raw_code.strip()
 
@@ -62,7 +63,8 @@ def parse(payload: ScanParseIn, db: Session = Depends(get_db), user=Depends(get_
 
 
 @router.post("/records", response_model=Resp)
-def create_record(payload: ScanRecordIn, db: Session = Depends(get_db), user=Depends(get_current_user)):
+def create_record(payload: ScanRecordIn, db: Session = Depends(get_db),
+                  user=Depends(require_roles(ROLE_WAREHOUSE))):
     r = models.ScanRecord(
         raw_code=payload.raw_code, scene=payload.scene, photo_url=payload.photo_url,
         note=payload.note, status="pending", created_by=user.id,
@@ -72,7 +74,8 @@ def create_record(payload: ScanRecordIn, db: Session = Depends(get_db), user=Dep
 
 
 @router.get("/records", response_model=Resp)
-def list_records(status: str = None, db: Session = Depends(get_db), user=Depends(get_current_user)):
+def list_records(status: str = None, db: Session = Depends(get_db),
+                 user=Depends(require_access(read_roles={ROLE_WAREHOUSE, ROLE_VIEWER}))):
     q = db.query(models.ScanRecord).filter(models.ScanRecord.is_deleted == 0)
     if status:
         q = q.filter(models.ScanRecord.status == status)
@@ -80,7 +83,8 @@ def list_records(status: str = None, db: Session = Depends(get_db), user=Depends
 
 
 @router.post("/records/{rid}/resolve", response_model=Resp)
-def resolve_record(rid: int, payload: ScanResolveIn, db: Session = Depends(get_db), user=Depends(get_current_user)):
+def resolve_record(rid: int, payload: ScanResolveIn, db: Session = Depends(get_db),
+                   user=Depends(require_roles(ROLE_ADMIN))):
     """兜底处理：为未知标识码手工关联客户物料与内部物料，并补建映射。"""
     r = db.query(models.ScanRecord).filter(models.ScanRecord.id == rid).first()
     if not r:

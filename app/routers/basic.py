@@ -2,11 +2,15 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from ..database import get_db
 from ..schemas import ProjectIn, CustomerIn, Resp
-from ..auth import get_current_user
+from ..auth import get_current_user, require_access, ROLE_WAREHOUSE, ROLE_VIEWER
 from .. import models
 from ..utils import to_dict, to_list
 
-router = APIRouter(prefix="/basic", tags=["基础数据"])
+# 基础数据：仅管理员可写；仓储/查看角色只读（供仓储作业下拉选择）
+router = APIRouter(
+    prefix="/basic", tags=["基础数据"],
+    dependencies=[Depends(require_access(read_roles={ROLE_WAREHOUSE, ROLE_VIEWER}))],
+)
 
 
 def _code_available(db, model, code: str, exclude_id: int = None) -> bool:

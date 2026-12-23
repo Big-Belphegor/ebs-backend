@@ -8,15 +8,17 @@
 """
 import sys
 import os
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pymysql
 from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.exc import OperationalError as SAOperationalError
 from app.config import settings
 from app.database import SessionLocal
 from app.models import Base, User
-from app.auth import hash_password
+from app.auth import hash_password, cleanup_invalid_roles
 
 
 def create_database():
@@ -105,6 +107,9 @@ def create_admin():
             ))
             db.commit()
             print("      管理员 admin 创建成功（初始密码 admin123）")
+        removed = cleanup_invalid_roles(db)
+        if removed:
+            print(f"      已清理 {removed} 个废弃角色用户")
     finally:
         db.close()
 
@@ -122,7 +127,17 @@ def verify(tables):
         db.close()
 
 
-if __name__ == "__main__":
+def is_transient_conn_error(exc):
+    """网络闪断类错误（连接超时/连接被重置）才重试，业务错误直接抛出。"""
+    orig = exc.orig if isinstance(exc, SAOperationalError) else exc
+    return (
+        isinstance(orig, pymysql.err.OperationalError)
+        and orig.args
+        and orig.args[0] in (2003, 2006, 2013)
+    )
+
+
+def run():
     print("=" * 50)
     print("EBS 数据库初始化")
     print("=" * 50)
@@ -134,3 +149,16 @@ if __name__ == "__main__":
     print("=" * 50)
     print("初始化完成，全部检查通过")
     print("=" * 50)
+
+
+if __name__ == "__main__":
+    # 各步骤幂等，网络闪断导致连接超时时重跑整个流程是安全的
+    for attempt in range(1, 6):
+        try:
+            run()
+            break
+        except (pymysql.err.OperationalError, SAOperationalError) as exc:
+            if not is_transient_conn_error(exc) or attempt == 5:
+                raise
+            print(f"[警告] 第 {attempt}/5 次尝试遇到数据库连接闪断，2 秒后重试：{exc}")
+            time.sleep(2)

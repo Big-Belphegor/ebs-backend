@@ -3,11 +3,17 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from ..database import get_db
 from ..schemas import OutboundIn, Resp
-from ..auth import get_current_user
+from ..auth import get_current_user, require_access, ROLE_WAREHOUSE, ROLE_VIEWER
 from .. import models
 from ..utils import to_dict, to_list, gen_no, ensure_project_active
 
-router = APIRouter(prefix="/outbound", tags=["出库"])
+# 仓储作业：仓储可读写，查看仅可读，管理员全部权限
+router = APIRouter(
+    prefix="/outbound", tags=["出库"],
+    dependencies=[Depends(require_access(
+        read_roles={ROLE_WAREHOUSE, ROLE_VIEWER}, write_roles={ROLE_WAREHOUSE},
+    ))],
+)
 
 
 def _spool_label(batch) -> str:
