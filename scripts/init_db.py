@@ -22,9 +22,6 @@ from app.auth import hash_password, cleanup_invalid_roles
 
 
 def create_database():
-    if settings.USE_SQLITE:
-        print("[1/4] 使用 SQLite，跳过建库步骤")
-        return
     print(f"[1/4] 连接 MySQL {settings.DB_HOST}:{settings.DB_PORT} 并检查数据库 {settings.DB_NAME} ...")
     conn = pymysql.connect(
         host=settings.DB_HOST,

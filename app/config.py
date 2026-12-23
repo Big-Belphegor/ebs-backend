@@ -9,9 +9,7 @@ class Settings(BaseSettings):
     DEBUG: bool = True
     API_PREFIX: str = "/api/v1"
 
-    # 数据库：默认 SQLite（零配置即可运行），生产环境设 USE_SQLITE=false 切 MySQL
-    USE_SQLITE: bool = True
-    SQLITE_PATH: str = "ebs.db"
+    # 数据库：仅使用 MySQL
     DB_HOST: str = "localhost"
     DB_PORT: int = 3306
     DB_USER: str = "root"
@@ -41,10 +39,6 @@ class Settings(BaseSettings):
 
     @property
     def DATABASE_URL(self) -> str:
-        if self.USE_SQLITE:
-            import os
-            path = self.SQLITE_PATH if os.path.isabs(self.SQLITE_PATH) else os.path.join(os.path.dirname(os.path.dirname(__file__)), self.SQLITE_PATH)
-            return f"sqlite:///{path}"
         # 密码含 @ 等特殊字符时必须转义，否则连接串解析失败
         pwd = quote_plus(self.DB_PASSWORD)
         return f"mysql+pymysql://{self.DB_USER}:{pwd}@{self.DB_HOST}:{self.DB_PORT}/{self.DB_NAME}?charset=utf8mb4"

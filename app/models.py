@@ -2,8 +2,8 @@ from sqlalchemy import Column, BigInteger, Integer, String, Text, DateTime, Date
 from sqlalchemy.sql import func
 from .database import Base
 
-# MySQL 用 BIGINT，SQLite 用 INTEGER（SQLite 只有 INTEGER 主键才能自增）
-PK = BigInteger().with_variant(Integer, "sqlite")
+# 主键统一使用 MySQL 的 BIGINT 自增
+PK = BigInteger()
 
 
 class TimestampMixin:
@@ -93,7 +93,7 @@ class ProcessRoute(Base, TimestampMixin):
 class ImportRecord(Base, TimestampMixin):
     __tablename__ = "import_record"
     id = Column(PK, primary_key=True, autoincrement=True)
-    file_url = Column(String(255), nullable=False, comment="文件地址")
+    file_url = Column(String(255), nullable=False, comment="文件地址（导入源文件不落盘，固定为空串）")
     file_name = Column(String(255), comment="原始文件名")
     status = Column(String(20), default="pending", comment="pending/processing/success/failed")
     total_rows = Column(Integer, default=0)

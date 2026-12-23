@@ -9,8 +9,7 @@
 
 模板配置功能已移除，不再支持自定义字段。
 """
-import os
-from datetime import datetime
+from io import BytesIO
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
 from sqlalchemy.orm import Session
@@ -32,8 +31,7 @@ router = APIRouter(
     ))],
 )
 
-UPLOAD_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "uploads")
-os.makedirs(UPLOAD_DIR, exist_ok=True)
+# 导入源文件仅在内存中解析，不落盘，系统内仅持久化 MySQL 数据
 
 # 固定字段的表头别名：按表头名定位列，兼容甲方 Excel 的列顺序差异
 HEADER_ALIASES = {
@@ -100,19 +98,18 @@ def import_excel(
     db: Session = Depends(get_db),
     user=Depends(get_current_user),
 ):
-    """按固定字段解析 Excel，生成待接收清单。每行数据代表一盘物料。"""
+    """按固定字段解析 Excel，生成待接收清单。每行数据代表一盘物料。
+
+    上传文件只在内存中解析，不写入磁盘；解析完成即随请求释放。
+    """
     import openpyxl
 
     ensure_project_active(db, project_id)
 
-    ts = datetime.now().strftime("%Y%m%d%H%M%S")
-    filename = f"import_{ts}_{file.filename}"
-    filepath = os.path.join(UPLOAD_DIR, filename)
-    with open(filepath, "wb") as f:
-        f.write(file.file.read())
+    content = file.file.read()
 
     record = models.ImportRecord(
-        file_url=filepath, file_name=file.filename, status="processing",
+        file_url="", file_name=file.filename, status="processing",
     )
     db.add(record)
     db.commit()
@@ -124,9 +121,12 @@ def import_excel(
     item_dates = []
     total_rows = 0
     try:
-        wb = openpyxl.load_workbook(filepath, data_only=True)
-        ws = wb.active
-        rows = list(ws.iter_rows(values_only=True))
+        wb = openpyxl.load_workbook(BytesIO(content), data_only=True)
+        try:
+            rows = list(wb.active.iter_rows(values_only=True))
+        finally:
+            # 立即关闭工作簿，释放 openpyxl 持有的全部单元格对象
+            wb.close()
         if not rows:
             raise ValueError("Excel 为空，缺少表头行")
 

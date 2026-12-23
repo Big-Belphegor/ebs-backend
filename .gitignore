@@ -22,6 +22,11 @@ __pycache__/
 data/
 *.log
 
+# 导入源文件不落盘，历史遗留文件不再纳入版本管理
+app/uploads/
+*.xlsx
+*.xls
+
 # 构建/分发产物
 build/
 dist/

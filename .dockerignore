@@ -5,6 +5,9 @@ __pycache__/
 .env
 *.db
 data/
+app/uploads/
+*.xlsx
+*.xls
 tests/
 .pytest_cache/
 *.log
